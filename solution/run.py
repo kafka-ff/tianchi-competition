@@ -44,7 +44,7 @@ def solve_one(q):
 
     # 2) 用"题目+所有选项"作为查询，检索最相关的证据段落
     query = q["question"] + " " + " ".join(q["options"].values())
-    evidences = retrieve.retrieve(query, docs_text, top_k=8)
+    evidences = retrieve.retrieve(query, docs_text, top_k=15)
 
     # 3) 调 Qwen 答题
     if not evidences:
@@ -80,8 +80,10 @@ def main():
         print(f"[{i}/{len(questions)}] {q['qid']:12s} {q['answer_format']:5s} "
               f"-> {ans:6s}  (tok {tok['total_tokens']})")
 
-    # 写 answer.csv：第一行 summary 汇总，之后每题一行
-    out_path = os.path.join(config.OUTPUT_DIR, "answer.csv")
+    # 写 answer.csv：第一行 summary 汇总，之后每题一行（带时间戳避免覆盖）
+    from datetime import datetime
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_path = os.path.join(config.OUTPUT_DIR, f"answer_{timestamp}.csv")
     with open(out_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(
             f, fieldnames=["qid", "answer", "prompt_tokens",

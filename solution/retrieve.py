@@ -15,7 +15,7 @@ import math
 import functools
 
 
-def split_chunks(text, size=600, overlap=100):
+def split_chunks(text, size=1500, overlap=200):
     """
     把长文本按字符数切块。size=每块大致字符数，overlap=相邻块重叠字符数。
     重叠是为了防止关键信息正好被切在两块边界而丢失。
@@ -26,6 +26,11 @@ def split_chunks(text, size=600, overlap=100):
     n = len(text)
     while start < n:
         end = min(start + size, n)
+        # 尽量在段落边界切（优先找换行符）
+        if end < n:
+            boundary = text.rfind("\n", max(start, end - 200), end)
+            if boundary > start + size // 2:
+                end = boundary
         chunk = text[start:end].strip()
         if chunk:
             chunks.append(chunk)
@@ -33,6 +38,33 @@ def split_chunks(text, size=600, overlap=100):
             break
         start = end - overlap  # 回退 overlap 形成重叠
     return chunks
+
+
+def _is_junk(chunk):
+    """
+    判断一个 chunk 是不是垃圾（目录页码、纯表格线等）。
+    PDF 解析出来的目录经常满屏 "......" 加点号+页码，没实质内容。
+    """
+    # 统计"点号"（. 。·）占比
+    dot_count = sum(1 for c in chunk if c in ".。·…")
+    if len(chunk) > 0 and dot_count / len(chunk) > 0.10:
+        return True
+    # 统计连续点号段（"......" 这种）
+    long_dot_runs = len(re.findall(r"[.。·…]{5,}", chunk))
+    if long_dot_runs >= 2:
+        return True
+    # 纯数字+点号（页码目录）
+    stripped = re.sub(r"[0-9.\s。·…\-—]+", "", chunk)
+    if len(stripped) < len(chunk) * 0.25:
+        return True
+    # 目录特征：大量 "X.X 标题..." 这种行
+    toc_lines = len(re.findall(r"^\s*\d+(?:\.\d+)*\s+\S.*[.。]{3,}", chunk, re.MULTILINE))
+    if toc_lines >= 3:
+        return True
+    # 内容太短（碎片）
+    if len(chunk) < 100:
+        return True
+    return False
 
 
 # 中文按字+英文/数字按词，做一个朴素分词，用于关键词匹配
@@ -58,7 +90,7 @@ def _score(query_tokens, chunk_tokens, idf):
     return score
 
 
-def retrieve(query, docs_text, top_k=8, size=600, overlap=100):
+def retrieve(query, docs_text, top_k=15, size=1500, overlap=200):
     """
     主函数。
       query      : 题目+选项拼成的查询串
@@ -66,10 +98,12 @@ def retrieve(query, docs_text, top_k=8, size=600, overlap=100):
       top_k      : 返回最相关的多少块
     返回：list[(doc_id, chunk_text)]，已按相关度降序。
     """
-    # 1) 所有文档切块，记下每块来自哪个 doc
+    # 1) 所有文档切块，过滤掉垃圾块，记下每块来自哪个 doc
     all_chunks = []  # (doc_id, chunk_str, chunk_tokens)
     for doc_id, text in docs_text.items():
         for ch in split_chunks(text, size, overlap):
+            if _is_junk(ch):
+                continue
             all_chunks.append((doc_id, ch, _tokenize(ch)))
 
     if not all_chunks:

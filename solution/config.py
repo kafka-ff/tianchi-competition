@@ -20,7 +20,8 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 API_KEY = os.environ.get("DASHSCOPE_API_KEY", "")
 BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"  # 百炼的 OpenAI 兼容端点
 
-# 答题用的模型（赛题要求 Qwen 系列；基准是 qwen-plus，先用它跑通）
+# 答题用的模型（赛题要求 Qwen 系列；基准是 qwen-plus）
+# 可选：qwen-plus（性价比）、qwen-max（最强）、qwen-turbo（最快最便宜）
 CHAT_MODEL = "qwen-plus"
 
 # ---------- 五个领域 ----------
