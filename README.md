@@ -61,7 +61,7 @@ python3 run.py
 
 ```python
 # 答题模型选择
-CHAT_MODEL = "qwen-max"      # 最强，推荐冲准确率
+# CHAT_MODEL = "qwen-max"      # 最强，推荐冲准确率
 # CHAT_MODEL = "qwen-plus"   # 性价比
 # CHAT_MODEL = "qwen-turbo"  # 最快最便宜
 ```
@@ -114,8 +114,8 @@ CHAT_MODEL = "qwen-max"      # 最强，推荐冲准确率
 - ✅ 模型升级 qwen-plus → qwen-max
 - ✅ 多选题 Prompt 强化（明确"至少2个正确"）
 - ✅ 输出文件带时间戳（避免覆盖）
-- 首跑成绩（baseline）：36.98分，消耗454K token，空答案5个
-- **V2成绩：57.78分**（+20.8分，检索增强+多选题强化+答案提取改进）
+- 首跑成绩（baseline）：36.98分，qwen-plus，消耗454K token，空答案5个
+- **V2成绩：57.78分**（+20.8分，qwen-plus，检索增强+多选题强化+答案提取改进）
 
 ## 已完成的优化
 
