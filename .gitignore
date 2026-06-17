@@ -1,9 +1,6 @@
 # 数据集（太大）
 public_dataset_upload/
 
-# 输出结果
-solution/output/
-
 # Python缓存
 __pycache__/
 *.pyc
