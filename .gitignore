@@ -22,3 +22,6 @@ Thumbs.db
 # 临时文件
 *.log
 *.tmp
+
+# apikey备份
+api-key.txt
