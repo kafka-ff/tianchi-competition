@@ -15,6 +15,34 @@ import math
 import functools
 
 
+def _clean_chunk(text):
+    """清理 chunk 中的无意义内容，减少 token 消耗。"""
+    # 1. 移除特殊 Unicode 字符（PDF 符号等）
+    text = re.sub(r'[-﻿]', '', text)
+
+    # 2. 清理表格：移除空的表格行（全是 |  | 的行）
+    lines = text.split('\n')
+    cleaned_lines = []
+    for line in lines:
+        # 跳过空表格行（只有 | 和空格）
+        if re.match(r'^[\s|]+$', line):
+            continue
+        # 清理行内连续空单元格：|  |  | → |
+        line = re.sub(r'\|\s+(?=\|)', '|', line)
+        # 清理行尾多余的空单元格
+        line = re.sub(r'(\|\s*){2,}$', '|', line)
+        cleaned_lines.append(line)
+    text = '\n'.join(cleaned_lines)
+
+    # 3. 移除过长的纯符号行（如 "---" 或 "***"）
+    text = re.sub(r'^[-=_*]{5,}\s*$', '', text, flags=re.MULTILINE)
+
+    # 4. 压缩连续空行
+    text = re.sub(r'\n{3,}', '\n\n', text)
+
+    return text.strip()
+
+
 def split_chunks(text, size=1500, overlap=200):
     """
     把长文本按字符数切块。size=每块大致字符数，overlap=相邻块重叠字符数。
@@ -67,6 +95,35 @@ def _is_junk(chunk):
     return False
 
 
+def _extract_clause_numbers(query):
+    """
+    从查询中提取条款编号，用于检索加分。
+    支持格式：第47条、第四十七条、第12条、9.5、3.1.2 等
+    """
+    patterns = [
+        r"第[零一二三四五六七八九十百千万\d]+条",  # 第X条
+        r"第[零一二三四五六七八九十百千万\d]+章",  # 第X章
+        r"第[零一二三四五六七八九十百千万\d]+节",  # 第X节
+        r"\d+\.\d+(?:\.\d+)?",  # 9.5, 3.1.2
+    ]
+    clause_nums = []
+    for pat in patterns:
+        matches = re.findall(pat, query)
+        clause_nums.extend(matches)
+    return list(set(clause_nums))
+
+
+def _has_clause_match(query_clauses, chunk_text):
+    """检查 chunk 是否包含查询中的条款编号。"""
+    if not query_clauses:
+        return 0
+    matches = 0
+    for clause in query_clauses:
+        if clause in chunk_text:
+            matches += 1
+    return matches
+
+
 # 中文按字+英文/数字按词，做一个朴素分词，用于关键词匹配
 _TOKEN_RE = re.compile(r"[一-鿿]|[a-zA-Z]+|\d+(?:\.\d+)?%?")
 
@@ -98,13 +155,18 @@ def retrieve(query, docs_text, top_k=15, size=1500, overlap=200):
       top_k      : 返回最相关的多少块
     返回：list[(doc_id, chunk_text)]，已按相关度降序。
     """
+    # 提取条款编号，用于加分
+    query_clauses = _extract_clause_numbers(query)
+
     # 1) 所有文档切块，过滤掉垃圾块，记下每块来自哪个 doc
     all_chunks = []  # (doc_id, chunk_str, chunk_tokens)
     for doc_id, text in docs_text.items():
         for ch in split_chunks(text, size, overlap):
             if _is_junk(ch):
                 continue
-            all_chunks.append((doc_id, ch, _tokenize(ch)))
+            ch = _clean_chunk(ch)  # 清理无意义内容
+            if ch:  # 清理后可能变空
+                all_chunks.append((doc_id, ch, _tokenize(ch)))
 
     if not all_chunks:
         return []
@@ -117,11 +179,100 @@ def retrieve(query, docs_text, top_k=15, size=1500, overlap=200):
     N = len(all_chunks)
     idf = {t: math.log((N + 1) / (c + 0.5)) for t, c in df.items()}
 
-    # 3) 对每块打分，取 top_k
+    # 3) 对每块打分，取 top_k（含条款编号加分）
     q_tokens = _tokenize(query)
-    scored = [
-        (_score(q_tokens, toks, idf), doc_id, ch)
-        for doc_id, ch, toks in all_chunks
-    ]
+    scored = []
+    for doc_id, ch, toks in all_chunks:
+        base_score = _score(q_tokens, toks, idf)
+        # 条款编号匹配加分（每匹配一个+2分）
+        clause_bonus = _has_clause_match(query_clauses, ch) * 2.0
+        scored.append((base_score + clause_bonus, doc_id, ch))
+
     scored.sort(key=lambda x: x[0], reverse=True)
     return [(doc_id, ch) for _, doc_id, ch in scored[:top_k]]
+
+
+def retrieve_per_option(parsed_question, docs_text, top_k_per_option=5, size=1500, overlap=200):
+    """
+    分项检索：对题目主体和每个选项分别检索证据，然后合并去重。
+
+    输入:
+      parsed_question: parse_question() 的输出
+      docs_text: dict {doc_id: 全文}
+      top_k_per_option: 每个选项检索多少条
+
+    返回:
+      evidences: list[(doc_id, chunk_text)], 已去重
+      option_evidences: dict {option_key: list[(doc_id, chunk_text)]}
+    """
+    # 预切块（只做一次）
+    all_chunks = []
+    for doc_id, text in docs_text.items():
+        for ch in split_chunks(text, size, overlap):
+            if _is_junk(ch):
+                continue
+            all_chunks.append((doc_id, ch, _tokenize(ch)))
+
+    if not all_chunks:
+        return [], {}
+
+    # 计算 IDF
+    df = {}
+    for _, _, toks in all_chunks:
+        for t in set(toks):
+            df[t] = df.get(t, 0) + 1
+    N = len(all_chunks)
+    idf = {t: math.log((N + 1) / (c + 0.5)) for t, c in df.items()}
+
+    def _retrieve_for_query(query_text, query_clauses, top_k):
+        """对单个查询检索 top_k 条证据。"""
+        q_tokens = _tokenize(query_text)
+        scored = []
+        for doc_id, ch, toks in all_chunks:
+            base_score = _score(q_tokens, toks, idf)
+            clause_bonus = _has_clause_match(query_clauses, ch) * 2.0
+            scored.append((base_score + clause_bonus, doc_id, ch))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [(doc_id, ch) for _, doc_id, ch in scored[:top_k]]
+
+    # 1) 检索题目主体的证据
+    main_query = parsed_question["main_question"]
+    main_clauses = parsed_question["clause_refs"]
+    main_evidences = _retrieve_for_query(main_query, main_clauses, top_k_per_option)
+
+    # 2) 对每个选项分别检索
+    option_evidences = {}
+    all_evidence_set = set()  # 用于去重
+    merged_evidences = []
+
+    # 先加入主体证据
+    for doc_id, ch in main_evidences:
+        key = (doc_id, ch[:100])  # 用前100字符作为去重key
+        if key not in all_evidence_set:
+            all_evidence_set.add(key)
+            merged_evidences.append((doc_id, ch))
+
+    # 对每个选项检索
+    for opt_key, opt_info in parsed_question["option_queries"].items():
+        # 构建该选项的查询：题目关键词 + 题目数字/条款 + 选项内容
+        # 保留题目中的数字和条款引用，避免丢失关键条件
+        query_parts = parsed_question["keywords"].copy()
+        query_parts.extend(parsed_question["clause_refs"])
+        query_parts.extend(parsed_question["numbers"])
+        query_parts.append(opt_info["text"])
+        # 也加入选项自身的条款和数字
+        query_parts.extend(opt_info.get("clause_refs", []))
+        query_parts.extend(opt_info.get("numbers", []))
+        opt_query = " ".join(query_parts)
+        opt_clauses = opt_info["clause_refs"]
+        opt_evs = _retrieve_for_query(opt_query, opt_clauses, top_k_per_option)
+        option_evidences[opt_key] = opt_evs
+
+        # 合并（去重）
+        for doc_id, ch in opt_evs:
+            key = (doc_id, ch[:100])
+            if key not in all_evidence_set:
+                all_evidence_set.add(key)
+                merged_evidences.append((doc_id, ch))
+
+    return merged_evidences, option_evidences

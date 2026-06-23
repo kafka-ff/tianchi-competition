@@ -1,7 +1,7 @@
 """
 run.py —— 主程序：串起整个流程并生成 answer.csv
 ==================================
-流程：读题 → 定位文档 → 检索证据 → 调 Qwen 答题 → 汇总写 csv
+流程：读题 → 题目解析 → 分项检索 → 调 Qwen 答题 → 答案校验 → 汇总写 csv
 
 用法：
   export DASHSCOPE_API_KEY=sk-你的key
@@ -19,6 +19,8 @@ import config
 import docs
 import retrieve
 import agent
+import question_parser
+import reranker
 
 
 def load_questions(domain=None):
@@ -33,8 +35,13 @@ def load_questions(domain=None):
     return questions
 
 
-def solve_one(q):
-    """解一道题，返回 (answer, tokens)。"""
+def solve_one(q, use_per_option=True, use_reranker=True):
+    """
+    解一道题，返回 (answer, tokens)。
+
+    use_per_option: 是否使用分项检索（默认True）
+    use_reranker: 是否使用Reranker重排（默认True）
+    """
     # 1) 按 doc_ids 加载本题相关文档（A 榜直接给了 doc_ids）
     docs_text = {}
     for did in q.get("doc_ids", []):
@@ -42,32 +49,57 @@ def solve_one(q):
         if txt:
             docs_text[did] = txt
 
-    # 2) 用"题目+所有选项"作为查询，检索最相关的证据段落
-    query = q["question"] + " " + " ".join(q["options"].values())
-    evidences = retrieve.retrieve(query, docs_text, top_k=15)
+    if not docs_text:
+        return "", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+    if use_per_option:
+        # 新版：题目解析 + 分项检索
+        parsed = question_parser.parse_question(q)
+        evidences, option_evidences = retrieve.retrieve_per_option(
+            parsed, docs_text, top_k_per_option=5
+        )
+    else:
+        # 旧版：简单拼接查询
+        query = q["question"] + " " + " ".join(q["options"].values())
+        evidences = retrieve.retrieve(query, docs_text, top_k=15)
+        option_evidences = None
+
+    # 2) Reranker 重排
+    if use_reranker and evidences:
+        query_text = q["question"] + " " + " ".join(q["options"].values())
+        evidences = reranker.rerank(query_text, evidences, top_n=10)
 
     # 3) 调 Qwen 答题
     if not evidences:
         return "", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-    return agent.answer_question(q, evidences)
+    return agent.answer_question(q, evidences, domain=q.get("domain"))
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=None, help="只跑前 N 题（调试用）")
     parser.add_argument("--domain", default=None, help="只跑某领域")
+    parser.add_argument("--simple", action="store_true", help="使用简单检索模式（不分项）")
+    parser.add_argument("--rerank", action="store_true", help="启用Reranker重排（实验性功能）")
     args = parser.parse_args()
 
     questions = load_questions(args.domain)
     if args.limit:
         questions = questions[: args.limit]
 
-    print(f"共 {len(questions)} 题，开始作答...\n")
+    use_per_option = not args.simple
+    use_reranker = args.rerank  # 默认关闭，需要 --rerank 才启用
+    mode_parts = []
+    mode_parts.append("分项检索" if use_per_option else "简单检索")
+    if use_reranker:
+        mode_parts.append("Reranker")
+    mode = "+".join(mode_parts)
+    print(f"共 {len(questions)} 题，使用【{mode}】模式，开始作答...\n")
 
     rows = []
     sum_p = sum_c = sum_t = 0
     for i, q in enumerate(questions, 1):
-        ans, tok = solve_one(q)
+        ans, tok = solve_one(q, use_per_option=use_per_option, use_reranker=use_reranker)
         sum_p += tok["prompt_tokens"]
         sum_c += tok["completion_tokens"]
         sum_t += tok["total_tokens"]

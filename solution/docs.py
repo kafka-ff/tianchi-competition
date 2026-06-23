@@ -45,12 +45,52 @@ def _find_file(domain, doc_id):
     return hits[0] if hits else None
 
 
+def _table_to_text(table):
+    """将表格转为文本表示，保留行列结构。"""
+    rows = table.extract()
+    if not rows:
+        return ""
+    lines = []
+    for row in rows:
+        # 清理单元格内容，用 | 分隔
+        cells = [str(cell).strip().replace("\n", " ") if cell else "" for cell in row]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
 def _read_pdf(path):
-    """用 PyMuPDF 读 PDF 全文。逐页拼接，页间用换行分隔。"""
+    """
+    用 PyMuPDF 读 PDF 全文。
+    改进：检测并保留表格结构，表格转为 markdown 格式。
+    """
     text_parts = []
     with fitz.open(path) as doc:
         for page in doc:
-            text_parts.append(page.get_text())
+            # 尝试检测表格
+            try:
+                tables = page.find_tables()
+                if tables and tables.tables:
+                    # 有表格：获取表格区域，分别处理表格和非表格部分
+                    table_rects = [table.bbox for table in tables.tables]
+
+                    # 获取页面全文
+                    full_text = page.get_text()
+
+                    # 处理每个表格
+                    for table in tables.tables:
+                        table_text = _table_to_text(table)
+                        if table_text:
+                            text_parts.append(f"\n[表格]\n{table_text}\n[/表格]\n")
+
+                    # 获取非表格区域的文本（简化处理：直接用全文，表格部分会有重复但不影响理解）
+                    # 更精确的做法需要坐标计算，这里先用简单方式
+                    text_parts.append(full_text)
+                else:
+                    # 无表格：直接获取文本
+                    text_parts.append(page.get_text())
+            except Exception:
+                # 表格检测失败时降级为普通文本
+                text_parts.append(page.get_text())
     return "\n".join(text_parts)
 
 
